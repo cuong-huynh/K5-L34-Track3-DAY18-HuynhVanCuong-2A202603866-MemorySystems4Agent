@@ -4,7 +4,7 @@
 
 - Họ và tên: Huỳnh Văn Cường
 - MSSV: 2A202603866
-- Link repo và commit code đã chạy: https://github.com/cuong-huynh/K5-L34-Track3-DAY18-HuynhVanCuong-2A202603866-MemorySystems4Agent (commit CP5 trên `main`, khớp log trong `lab/results/`)
+- Link repo và commit code đã chạy: https://github.com/cuong-huynh/K5-L34-Track3-DAY18-HuynhVanCuong-2A202603866-MemorySystems4Agent · commit `4725041`
 - Python, hệ điều hành, lệnh cài đặt và chạy: Python 3.x · Windows 10 · PowerShell
 
 ```powershell
