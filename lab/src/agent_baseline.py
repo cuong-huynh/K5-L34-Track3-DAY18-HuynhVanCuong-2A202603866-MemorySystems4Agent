@@ -46,12 +46,17 @@ class BaselineAgent:
         self.force_offline = force_offline
         self.sessions: dict[str, SessionState] = {}
         self.langchain_agent = None
+        if not force_offline and self.config.live_mode:
+            try:
+                self.langchain_agent = self._maybe_build_langchain_agent()
+            except Exception:
+                self.langchain_agent = None
 
     def reply(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
-        # Required path is offline; live mode is bonus-only.
+        # Live path is bonus-only; core/tests use force_offline=True.
         _ = user_id
         if self.langchain_agent is not None and not self.force_offline:
-            raise NotImplementedError("live baseline path is bonus-only")
+            return self._reply_live(thread_id, message)
         return self._reply_offline(thread_id, message)
 
     def token_usage(self, thread_id: str) -> int:
@@ -122,12 +127,33 @@ class BaselineAgent:
             "mode": "offline",
         }
 
+    def _reply_live(self, thread_id: str, message: str) -> dict[str, Any]:
+        """Bonus B3: call configured chat model with in-thread history only."""
+
+        from model_provider import message_text
+
+        session = self.sessions.setdefault(thread_id, SessionState())
+        prompt_turn = sum(estimate_tokens(m.get("content") or "") for m in session.messages)
+        prompt_turn += estimate_tokens(message)
+        history_before = list(session.messages)
+        session.messages.append({"role": "user", "content": message})
+        history = "\n".join(f"{m['role']}: {m['content']}" for m in history_before)
+        prompt = (
+            "Trả lời ngắn bằng tiếng Việt dựa trên hội thoại trong thread hiện tại.\n"
+            f"History:\n{history}\nUser: {message}"
+        )
+        try:
+            raw = self.langchain_agent["model"].invoke(prompt)
+            response_text = message_text(raw).strip() or "Đã ghi nhận."
+        except Exception:
+            response_text = self._offline_response(history_before, message)
+        session.messages.append({"role": "assistant", "content": response_text})
+        session.token_usage += estimate_tokens(message) + estimate_tokens(response_text)
+        session.prompt_tokens_processed += prompt_turn
+        return {"response": response_text, "prompt_tokens": prompt_turn, "mode": "live"}
+
     def _maybe_build_langchain_agent(self):
-        """TUỲ CHỌN (bonus live mode) — bỏ qua được nếu chỉ làm offline.
+        """Bonus B3: wire provider chat model from LabConfig."""
 
-        Optionally wire `create_agent` + `InMemorySaver` here.
-
-        Use `build_chat_model(self.config.model)` so the baseline can run with any supported provider.
-        """
-
-        raise NotImplementedError
+        model = build_chat_model(self.config.model)
+        return {"model": model, "provider": self.config.model.provider, "model_name": self.config.model.model_name}

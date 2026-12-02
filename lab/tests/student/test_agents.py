@@ -103,3 +103,70 @@ def test_compact_reduces_prompt_load_on_long_thread(tmp_path: Path) -> None:
 
     assert advanced.compaction_count("long") > 0
     assert 0 < advanced.prompt_token_usage("long") < baseline.prompt_token_usage("long")
+
+
+def test_bonus_confidence_threshold_before_after(tmp_path: Path) -> None:
+    """B1: low-confidence hedges are rejected; explicit facts pass the threshold."""
+
+    from memory_store import score_fact_confidence
+
+    low_msg = "Hình như mình đang sống ở Hà Nội."
+    high_msg = "Mình đang sống ở Huế."
+    assert score_fact_confidence("location", "Hà Nội", low_msg) < 0.7
+    assert score_fact_confidence("location", "Huế", high_msg) >= 0.7
+
+    config = replace(make_config(tmp_path), confidence_threshold=0.7)
+    agent = AdvancedAgent(config, force_offline=True, enable_decay=False)
+    agent.reply("u", "t1", low_msg)
+    profile_after_low = agent.profile_store.read_text("u")
+    assert "Hà Nội" not in profile_after_low and "hà nội" not in _norm(profile_after_low)
+
+    agent.reply("u", "t1", high_msg)
+    profile_after_high = agent.profile_store.read_text("u")
+    assert "Huế" in profile_after_high
+    answer = _norm(agent.reply("u", "fresh", "Mình đang ở đâu?")["response"])
+    assert "huế" in answer and "hà nội" not in answer
+
+
+def test_bonus_memory_decay_ttl(tmp_path: Path) -> None:
+    """B2: unused facts expire after decay_ttl_turns without reinforcement."""
+
+    config = make_config(tmp_path)
+    agent = AdvancedAgent(config, force_offline=True, enable_decay=True, decay_ttl_turns=3)
+    agent.reply("u", "learn", "Mình tên là Lan Anh.")
+    assert "Lan Anh" in agent.profile_store.read_text("u")
+
+    for idx in range(4):
+        agent.reply("u", f"idle-{idx}", "Ok, tiếp tục nhé.")
+
+    profile = agent.profile_store.read_text("u")
+    assert "Lan Anh" not in profile
+    answer = _norm(agent.reply("u", "ask", "Mình tên gì?")["response"])
+    assert "lan anh" not in answer
+
+
+def test_bonus_live_wiring_force_offline(tmp_path: Path) -> None:
+    """B3: force_offline never builds live agent; live wiring uses provider config."""
+
+    config = make_config(tmp_path)
+    offline_agent = AdvancedAgent(config, force_offline=True)
+    assert offline_agent.langchain_agent is None
+    result = offline_agent.reply("u", "t", "Xin chào")
+    assert result["mode"] == "offline"
+
+    class FakeModel:
+        def invoke(self, prompt: str):
+            assert "Hồ sơ bền vững" in prompt or "History" in prompt or "User:" in prompt
+            return type("Msg", (), {"content": "Live fake trả lời Huế."})()
+
+    live_agent = AdvancedAgent(config, force_offline=True)
+    live_agent.force_offline = False
+    live_agent.langchain_agent = {
+        "model": FakeModel(),
+        "provider": "openai",
+        "model_name": "fake-model",
+    }
+    live_agent.reply("u", "learn", "Mình đang sống ở Huế.")
+    live = live_agent.reply("u", "ask", "Mình đang ở đâu?")
+    assert live["mode"] == "live"
+    assert "huế" in _norm(live["response"])

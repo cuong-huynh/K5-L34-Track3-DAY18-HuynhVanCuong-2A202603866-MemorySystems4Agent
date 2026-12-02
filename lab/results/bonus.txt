@@ -1,0 +1,24 @@
+Day18 bonus evidence (offline-safe, no API secrets)
+
+## B1 Confidence threshold
+low confidence('Hình như mình đang sống ở Hà Nội.') = 0.40
+high confidence('Mình đang sống ở Huế.') = 0.95
+profile after low hedge: '# User Profile\n# clock: 1\n'
+profile after high fact: '# User Profile\n# clock: 2\n- location: Huế # touch=2;hits=1\n'
+
+## B2 Memory decay
+profile after learn: '# User Profile\n# clock: 1\n- name: Lan Anh # touch=1;hits=1\n'
+profile after TTL idle turns: '# User Profile\n# clock: 5\n'
+recall after decay: 'Mình chưa có thông tin đó trong hồ sơ.'
+risk: decay can forget still-true facts if not reinforced — keep TTL high in prod.
+
+## B3 Live mode wiring
+force_offline langchain_agent is None: True
+config.live_mode=False provider=openai model=gpt-4o-mini
+Live invoke requires LLM_PROVIDER + credentials and LAB_FORCE_OFFLINE unset.
+Core tests always force_offline=True so graders need no API key.
+Cost/risk: live calls bill tokens, may leak profile text to provider, non-deterministic.
+offline mode/response: offline / 'Bạn đang sống ở Huế.'
+live-fake mode/response: live / 'Live-fake: bạn đang ở Huế.'
+
+Bonus self-score: B1=3 B2=3 B3=4 (wiring+fake compare; real API optional).

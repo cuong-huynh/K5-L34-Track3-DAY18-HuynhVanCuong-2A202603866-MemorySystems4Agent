@@ -251,6 +251,38 @@ def extract_profile_updates(message: str) -> dict[str, str]:
     return updates
 
 
+def score_fact_confidence(field: str, value: str, message: str) -> float:
+    """Bonus B1: estimate how confidently a fact should be written to User.md.
+
+    Returns a score in [0, 1]. Explicit assertions score high; hedges score low.
+    """
+
+    _ = field
+    _ = value
+    low = _nfc_casefold(message)
+    if any(h in low for h in ("hình như", "có lẽ", "không chắc", "maybe", "perhaps", "probably")):
+        return 0.4
+    if any(h in low for h in ("đùa", "giỡn", "chỉ là câu")):
+        return 0.2
+    if any(
+        p in low
+        for p in (
+            "tên là",
+            "đang sống ở",
+            "sống ở",
+            "làm việc ở",
+            "đang làm",
+            "vẫn là",
+            "chuyển sang sống",
+            "nghề",
+        )
+    ):
+        return 0.95
+    if " ở " in f" {low} " or low.startswith("ở "):
+        return 0.75
+    return 0.8
+
+
 def summarize_messages(messages: list[dict[str, str]], max_items: int = 6) -> str:
     """Heuristic summary that keeps early stable facts when possible."""
 
