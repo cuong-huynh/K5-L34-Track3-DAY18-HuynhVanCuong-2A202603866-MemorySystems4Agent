@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
 from config import LabConfig, load_config
-from memory_store import estimate_tokens
+from memory_store import estimate_tokens, extract_profile_updates
 from model_provider import build_chat_model
 
 
@@ -15,46 +16,51 @@ class SessionState:
     prompt_tokens_processed: int = 0
 
 
-class BaselineAgent:
-    """TODO CP2: implement Agent A.
+def _nfc_casefold(text: str) -> str:
+    return unicodedata.normalize("NFC", text or "").casefold()
 
-    Requirements:
-    - Within-session memory only
-    - No persistent `User.md`
-    - Should forget long-term facts across new threads
-    """
+
+def _is_question(message: str) -> bool:
+    text = (message or "").strip()
+    if text.endswith("?"):
+        return True
+    low = _nfc_casefold(text)
+    return any(
+        marker in low
+        for marker in (
+            "tên gì",
+            "ở đâu",
+            "làm nghề gì",
+            "nghề gì",
+            "phải không",
+            "là gì",
+        )
+    )
+
+
+class BaselineAgent:
+    """Agent A: within-thread memory only, no persistent User.md."""
 
     def __init__(self, config: LabConfig | None = None, force_offline: bool = False) -> None:
         self.config = config or load_config()
         self.force_offline = force_offline
         self.sessions: dict[str, SessionState] = {}
-
-        # (Tuỳ chọn, bonus) bật live mode khi config cho phép, ví dụ:
-        # if not force_offline and self.config.live_mode:
-        #     self.langchain_agent = self._maybe_build_langchain_agent()
         self.langchain_agent = None
 
     def reply(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
-        """TODO CP2: return the agent response and token accounting.
-
-        Pseudocode:
-        - If a live agent exists, call the live path.
-        - Otherwise use a deterministic offline path.
-
-        Return contract (dùng chung cho benchmark và chấm tự động):
-        - trả về `dict` có ít nhất key `"response"` (str): câu trả lời của agent
-        - có thể thêm key khác, ví dụ `"prompt_tokens"`, `"mode"`
-        """
-
-        raise NotImplementedError
+        # Required path is offline; live mode is bonus-only.
+        _ = user_id
+        if self.langchain_agent is not None and not self.force_offline:
+            raise NotImplementedError("live baseline path is bonus-only")
+        return self._reply_offline(thread_id, message)
 
     def token_usage(self, thread_id: str) -> int:
-        # TODO CP2: return cumulative agent token count for one thread.
-        raise NotImplementedError
+        session = self.sessions.get(thread_id)
+        return 0 if session is None else session.token_usage
 
     def prompt_token_usage(self, thread_id: str) -> int:
-        # TODO CP2: estimate how much prompt context this baseline kept processing.
-        raise NotImplementedError
+        session = self.sessions.get(thread_id)
+        return 0 if session is None else session.prompt_tokens_processed
 
     def compaction_count(self, thread_id: str) -> int:
         # Baseline has no compact memory.
@@ -64,17 +70,57 @@ class BaselineAgent:
         # Baseline has no persistent memory file, so memory growth is always 0.
         return 0
 
+    def _facts_from_history(self, messages: list[dict[str, str]]) -> dict[str, str]:
+        facts: dict[str, str] = {}
+        for item in messages:
+            if item.get("role") != "user":
+                continue
+            facts.update(extract_profile_updates(item.get("content") or ""))
+        return facts
+
+    def _offline_response(self, history: list[dict[str, str]], message: str) -> str:
+        facts = self._facts_from_history(history)
+        if not _is_question(message):
+            return "Đã ghi nhận."
+
+        low = _nfc_casefold(message)
+        parts: list[str] = []
+        if any(k in low for k in ("tên", "tôi là ai", "mình là ai")) and facts.get("name"):
+            parts.append(f"Tên của bạn là {facts['name']}.")
+        if any(k in low for k in ("ở đâu", "nơi ở", "đang ở", "sống")) and facts.get("location"):
+            parts.append(f"Bạn đang ở {facts['location']}.")
+        if any(k in low for k in ("nghề", "làm gì", "công việc")) and facts.get("profession"):
+            parts.append(f"Bạn làm {facts['profession']}.")
+
+        if not parts and facts:
+            # Generic recall: dump known in-thread facts.
+            for key, value in facts.items():
+                parts.append(f"{key}: {value}")
+        if not parts:
+            return "Mình chưa nhớ thông tin đó trong hội thoại này."
+        return " ".join(parts)
+
     def _reply_offline(self, thread_id: str, message: str) -> dict[str, Any]:
-        """TODO CP2: implement a simple offline behavior.
+        session = self.sessions.setdefault(thread_id, SessionState())
 
-        Suggested behavior:
-        - Store the new user message in the session
-        - Generate a short deterministic reply
-        - Update token counts
-        - Never remember facts across different thread ids
-        """
+        prompt_turn = sum(estimate_tokens(m.get("content") or "") for m in session.messages)
+        prompt_turn += estimate_tokens(message)
 
-        raise NotImplementedError
+        # Facts come from history before this turn's question is treated as recall.
+        history_before = list(session.messages)
+        session.messages.append({"role": "user", "content": message})
+
+        response_text = self._offline_response(history_before, message)
+        session.messages.append({"role": "assistant", "content": response_text})
+
+        session.token_usage += estimate_tokens(message) + estimate_tokens(response_text)
+        session.prompt_tokens_processed += prompt_turn
+
+        return {
+            "response": response_text,
+            "prompt_tokens": prompt_turn,
+            "mode": "offline",
+        }
 
     def _maybe_build_langchain_agent(self):
         """TUỲ CHỌN (bonus live mode) — bỏ qua được nếu chỉ làm offline.
